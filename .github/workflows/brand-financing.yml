@@ -68,3 +68,9 @@ jobs:
           name: QiMovi-macOS-arm64-${{ github.sha }}
           path: build-artifacts/
           retention-days: 14
+      - name: Build the iPhone companion for the simulator
+        run: |
+          python3 iphone/scripts/prepare-project.py "$RUNNER_TEMP/qimovi-iphone"
+          xcodebuild -project "$RUNNER_TEMP/qimovi-iphone/QiMovi.xcodeproj" -scheme QiMovi \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/qimovi-iphone-derived" CODE_SIGNING_ALLOWED=NO build

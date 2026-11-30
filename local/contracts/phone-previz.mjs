@@ -1,5 +1,6 @@
 export const PHONE_PREVIZ_MAX_BYTES = 2 * 1024 * 1024;
 export const PHONE_ROTATION_MAX_SAMPLES = 5401;
+export const PHONE_SPATIAL_SCHEMA = 'qimovi-phone-spatial/v1';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value);
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -50,20 +51,35 @@ function source(value) {
 }
 export function validatePhonePrevizArtifact(value) {
   canonicalPhonePreviz(value);
-  if (value?.schemaVersion === 'qimovi-phone-rotation/v1') {
+  const spatial = value?.schemaVersion === PHONE_SPATIAL_SCHEMA;
+  if (spatial || value?.schemaVersion === 'qimovi-phone-rotation/v1') {
     shape(value, ['schemaVersion', 'id', 'projectId', 'shotId', 'recordedAt', 'durationSeconds', 'requestedSampleRateHz', 'measurement', 'referenceFrame', 'deviceAxes', 'relativeAttitudeMethod', 'quaternionOrder', 'screenOrientationAtStart', 'referenceQuaternionXYZW', 'stopReason', 'classification', 'desktopPlaybackReady', 'samples'], ['projectTitle', 'sourceHash', 'sceneId', 'shotTitle', 'shotSourceHash', 'clapperMarks']);
     source(value); date(value.recordedAt);
-    need(value.measurement === 'DEVICE_ORIENTATION_ONLY' && value.referenceFrame === 'CORE_MOTION_X_ARBITRARY_Z_VERTICAL' && value.deviceAxes === 'RIGHT_HANDED_X_RIGHT_Y_TOP_Z_OUT_OF_DISPLAY_PORTRAIT' && value.relativeAttitudeMethod === 'CMAttitude.multiply(byInverseOf: startAttitude)' && value.quaternionOrder === 'XYZW' && value.classification === 'ROTATION_REHEARSAL_PENDING_REVIEW' && value.desktopPlaybackReady === false, 'PHONE_PREVIZ_ROTATION_AUTHORITY_INVALID');
-    need(finite(value.durationSeconds, 0.000001, 180) && value.requestedSampleRateHz === 30, 'PHONE_PREVIZ_TIMING_INVALID');
+    if (spatial) {
+      need(hash(value.sourceHash) && hash(value.shotSourceHash) && id(value.sceneId), 'PHONE_PREVIZ_SPATIAL_BINDING_REQUIRED');
+      need(value.measurement === 'ARKIT_POSITION_AND_ORIENTATION' && value.referenceFrame === 'START_CAMERA_LOCAL_METERS' && value.deviceAxes === 'RIGHT_HANDED_X_RIGHT_Y_UP_NEGATIVE_Z_FORWARD' && value.relativeAttitudeMethod === 'inverse(startCameraToWorld) * cameraToWorld' && value.classification === 'SPATIAL_REHEARSAL_PENDING_REVIEW', 'PHONE_PREVIZ_SPATIAL_AUTHORITY_INVALID');
+    } else {
+      need(value.measurement === 'DEVICE_ORIENTATION_ONLY' && value.referenceFrame === 'CORE_MOTION_X_ARBITRARY_Z_VERTICAL' && value.deviceAxes === 'RIGHT_HANDED_X_RIGHT_Y_TOP_Z_OUT_OF_DISPLAY_PORTRAIT' && value.relativeAttitudeMethod === 'CMAttitude.multiply(byInverseOf: startAttitude)' && value.classification === 'ROTATION_REHEARSAL_PENDING_REVIEW', 'PHONE_PREVIZ_ROTATION_AUTHORITY_INVALID');
+    }
+    need(value.quaternionOrder === 'XYZW' && value.desktopPlaybackReady === false, 'PHONE_PREVIZ_ROTATION_AUTHORITY_INVALID');
+    need(finite(value.durationSeconds, 0.000001, spatial ? 12 : 180) && value.requestedSampleRateHz === 30, 'PHONE_PREVIZ_TIMING_INVALID');
     text(value.screenOrientationAtStart, 80); text(value.stopReason, 120); quaternion(value.referenceQuaternionXYZW);
-    need(Array.isArray(value.samples) && value.samples.length >= 2 && value.samples.length <= PHONE_ROTATION_MAX_SAMPLES, 'PHONE_PREVIZ_SAMPLE_LIMIT');
+    need(Array.isArray(value.samples) && value.samples.length >= 2 && value.samples.length <= (spatial ? 361 : PHONE_ROTATION_MAX_SAMPLES), 'PHONE_PREVIZ_SAMPLE_LIMIT');
     let previous = -1;
     for (const sample of value.samples) {
-      shape(sample, ['timeSeconds', 'quaternionXYZW']);
+      shape(sample, spatial ? ['timeSeconds', 'quaternionXYZW', 'positionMeters'] : ['timeSeconds', 'quaternionXYZW']);
       need(finite(sample.timeSeconds, 0, value.durationSeconds) && sample.timeSeconds > previous, 'PHONE_PREVIZ_SAMPLE_ORDER_INVALID');
+      if (spatial) {
+        need(Array.isArray(sample.positionMeters) && sample.positionMeters.length === 3 && sample.positionMeters.every(x => finite(x, -25, 25)), 'PHONE_PREVIZ_POSITION_INVALID');
+        need(previous < 0 || sample.timeSeconds - previous <= 0.5, 'PHONE_PREVIZ_SPATIAL_GAP');
+      }
       quaternion(sample.quaternionXYZW); previous = sample.timeSeconds;
     }
     need(value.samples[0].timeSeconds === 0 && Math.abs(previous - value.durationSeconds) <= 0.000001 && Math.abs(Math.abs(value.samples[0].quaternionXYZW[3]) - 1) < 0.001, 'PHONE_PREVIZ_SAMPLE_BOUNDS_INVALID');
+    if (spatial) {
+      const first = value.samples[0];
+      need(first.positionMeters.every(x => x === 0) && first.quaternionXYZW.slice(0, 3).every(x => x === 0), 'PHONE_PREVIZ_SPATIAL_ORIGIN_INVALID');
+    }
     if (value.clapperMarks != null) {
       need(Array.isArray(value.clapperMarks) && value.clapperMarks.length <= 100, 'PHONE_PREVIZ_CLAPPER_LIMIT');
       const seen = new Set(); let prior = -1;

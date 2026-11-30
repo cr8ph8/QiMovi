@@ -15,6 +15,7 @@
     <key>LSSupportsOpeningDocumentsInPlace</key><false/>
     <key>UIFileSharingEnabled</key><false/>
     <key>NSMotionUsageDescription</key><string>Record the phone's orientation while you deliberately rehearse a shot's camera movement.</string>
+    <key>NSCameraUsageDescription</key><string>Track how the phone moves through space during camera rehearsal. QiMovi saves movement samples only.</string>
     <key>UIApplicationSceneManifest</key>
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UILaunchScreen</key><dict/>

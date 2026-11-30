@@ -24,6 +24,40 @@ function rotation() {
 function clapper() {
   return { schemaVersion: 'qimovi-clapper/v1', id: uuid, projectId: 'film-1', projectTitle: 'Synthetic film', sourceHash: source, sceneId: 'scene-1', shotId: 'shot-1', shotTitle: 'Synthetic shot', shotSourceHash: shotHash, takeNumber: 3, roll: 'A001', camera: 'A', frameRate: { numerator: 24000, denominator: 1001 }, soundMode: 'MOS', slatePosition: 'TAIL', purpose: 'PREVIZ', markedAt: '2026-09-29T12:00:01Z', clock: 'DEVICE_WALL_CLOCK_NOT_TIMECODE', cue: 'VISUAL', notes: 'Synthetic rehearsal', classification: 'SLATE_MARK_ONLY' };
 }
+function spatial() {
+  const file = rotation();
+  return { ...file, schemaVersion: 'qimovi-phone-spatial/v1', measurement: 'ARKIT_POSITION_AND_ORIENTATION',
+    referenceFrame: 'START_CAMERA_LOCAL_METERS', deviceAxes: 'RIGHT_HANDED_X_RIGHT_Y_UP_NEGATIVE_Z_FORWARD',
+    relativeAttitudeMethod: 'inverse(startCameraToWorld) * cameraToWorld', classification: 'SPATIAL_REHEARSAL_PENDING_REVIEW',
+    samples: file.samples.map((sample, index) => ({ ...sample, positionMeters: [0, 0, index ? -0.01 : 0] })) };
+}
+
+test('opens only retained spatial takes for the exact current shot revision', t => {
+  const { directory, project, service, scope, retain } = setup(t);
+  const rotationReceipt = retain(rotation()).receipt;
+  assert.throws(() => service.spatialTake({ ...scope, receiptId: rotationReceipt.id }), /TAKE_UNAVAILABLE/);
+  const file = spatial(), { receipt } = retain(file);
+  const reopened = createPhonePrevizService({ directory, resolvedProject: () => project });
+  const query = { ...scope, receiptId: receipt.id };
+  assert.equal(receipt.summary.kind, 'SPATIAL');
+  assert.deepEqual(reopened.spatialTake(query), { receipt, artifact: file });
+  assert.throws(() => reopened.spatialTake({ ...query, shotId: 'shot-2' }), /TAKE_UNAVAILABLE/);
+  project.scenes[0].shots[0].shotHash = 'f'.repeat(64);
+  assert.throws(() => reopened.spatialTake(query), /TAKE_UNAVAILABLE/);
+});
+
+test('rejects spatial captures with missing revisions, invalid coordinates, or broken timebases', () => {
+  for (const [mutate, error] of [
+    [file => { delete file.shotSourceHash; }, /SPATIAL_BINDING_REQUIRED/],
+    [file => { file.samples[0].positionMeters = [1, 0, 0]; }, /SPATIAL_ORIGIN_INVALID/],
+    [file => { file.samples[1].positionMeters = [0, 0, 100]; }, /POSITION_INVALID/],
+    [file => { file.durationSeconds = file.samples[1].timeSeconds = 0.51; }, /SPATIAL_GAP/],
+  ]) {
+    const file = spatial();
+    mutate(file);
+    assert.throws(() => validatePhonePrevizArtifact(file), error);
+  }
+});
 
 test('preview and list are read-only; exact retention is immutable and survives service restart', t => {
   const { directory, service, scope, preview, retain, project } = setup(t), file = rotation();

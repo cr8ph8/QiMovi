@@ -64,6 +64,8 @@ Changing the selected shot or source revision does not copy another shot's camer
 
 Runtime discovery, successful execution, scene reopening, returned media and creative acceptance are separate stages. See the [PreViz integration guide](local/integrations/three-d/README.md) for Blender/Unity requirements and phone limitations.
 
+For an in-app rehearsal, select the shot and choose **Open 3D shot editor**. Use the overhead view or the position fields to set the camera and stand-in at a keyframe. Scrub to a new position and choose **Add keyframe** to change the path. **Save plan** creates a shot- and screenplay-linked draft file you can reopen on the same shot. **Export guide video** encodes the camera view at 24 fps using a compatible local encoder. Review the clip, import it into the project Library, and select it as a **Motion reference** during generation preparation.
+
 ### Package the native Mac app
 
 The native host wraps the local interface and service. It requires macOS tools (`swift`, `sips`, `iconutil`, and `codesign`) and is not a cross-platform installer.
@@ -143,19 +145,19 @@ For example, framing might be “medium close-up,” movement “slow pan right,
 
 Imported shots retain their source scene and shot identifiers. New phone shots begin with an unassigned scene. Keep source reconciliation for the review handoff.
 
-### Rehearse camera rotation
+### Record a spatial camera take
 
 On a supported physical iPhone:
 
-1. Select a project and shot.
+1. Import a current desktop **Phone → Export .qimovi** snapshot, then select one of its shots.
 2. Open **Camera → Movement**, or use **Rehearse camera movement** from the shot plan.
-3. Tap **Enable motion** and wait for a reading.
-4. Tap **Record movement**, rotate the phone to rehearse a pan, tilt, or roll, then stop.
+3. Choose **Spatial**, tap **Enable spatial tracking**, and allow Camera access. Wait for **Ready**.
+4. Tap **Record movement**, move the phone as a camera, and choose **Stop & save**. Each take starts at zero and runs for up to 12 seconds.
 5. Confirm it appears in **Saved movements**, then choose **Export movement** to share its JSON file.
 
-The recording requests 30 samples per second and stops after three minutes. Leaving the camera workspace or putting the app in the background stops the recording and attempts to save the portion captured. If saving fails, keep the app open and use the retry action; an unsaved in-memory take cannot survive termination.
+Spatial mode uses ARKit to record position in meters and orientation relative to the start of the take. The phone's camera supplies tracking input. QiMovi saves the path only. Tracking loss or leaving the camera workspace ends the take and saves the valid portion when possible. If saving fails, keep the app open and retry.
 
-The Simulator cannot supply a real movement. Walking the phone across a room does not create a measured dolly path: this implementation records orientation only. The exported file is a rehearsal reference pending review, not footage or a ready-to-play Blender/Unity camera.
+Use **Rotation** for an orientation reference up to three minutes long. A physical iPhone is required for sensor capture.
 
 ### Use the digital clapper
 
@@ -167,7 +169,7 @@ For a mark that can return to the desktop, first import a current desktop produc
 4. Use **Next take** when ready; a clap does not advance the displayed take automatically. Use **Share mark** beside a saved log entry to export its JSON.
 5. If saving fails, keep QiMovi open and use **Retry saving mark** before making another mark. An unsaved mark is retained only in the current app process.
 
-You can start a rotation recording under **Movement**, switch to **Clapper** within the Camera workspace, mark that same shot, and choose **Stop & save movement**. After at least two sensor samples, a matching active recording can carry the mark ID and its latest sample's elapsed seconds. Export the movement and slate JSON separately; retaining one does not automatically retain the other.
+You can start a take under **Movement**, switch to **Clapper** within the Camera workspace, mark that same shot, then return to **Movement** and choose **Stop & save**. After at least two samples, the take can carry the mark ID and the latest sample's elapsed time. Export the movement and slate JSON separately.
 
 **Timing:** `markedAt` is the device wall clock, not jam-synced or SMPTE timecode. The frame-rate selector records the intended rate; it does not generate a synchronized clock or verify the camera's settings. The optional sound cue is a requested playback cue, not evidence of measured synchronization. A mark linked to a movement uses elapsed sensor time, not a shared camera/audio timebase.
 
@@ -180,10 +182,12 @@ You can start a rotation recording under **Movement**, switch to **Clapper** wit
 3. In **Phone rehearsals & clapper**, choose **Preview phone file**. Review the shot match, summary, timing and limitations. Preview writes nothing.
 4. If the match is ready, choose **Retain reviewed reference**. The entry appears under **Retained for this shot**. Repeating retention of the same file for the same shot revision returns the existing receipt.
 5. If the film, screenplay, scene, shot or supplied shot revision does not match, keep the original file and return to its matching source. Do not edit identifiers to force a match. A shot changed since preview needs another review.
+6. For a spatial take, choose **Open in 3D shot editor**. Play or scrub the result. If the opening framing needs work, choose **Return to authored move**, set the camera and stand-in at the opening keyframe, then reopen the phone take.
+7. Choose **16:9 Landscape** or **9:16 Portrait**, then **Save opening frame** and **Export guide video**. Use the PNG and guide clip as image and motion references in a provider that accepts them. Re-import an output using the usual QiMovi Library and take review flow.
 
 Files are limited to 2 MiB requests. The initial desktop archive retains up to 200 references per workspace and does not silently evict old entries. A file without a shot revision hash shows a warning and can only be matched by its film, screenplay, scene and shot identifiers. Older files missing those source links cannot be retained against an attached production shot.
 
-These are **planning references**, not measured video takes, accepted storyboard images, or playable DCC cameras. Orientation captures no translation, scale or calibrated lens data. The phone wall clock does not synchronize sound. No live Blender/Unity camera connection is added by retention.
+The shot plan supplies the opening camera, lens and stand-in motion. The spatial take supplies the measured change in camera position and orientation. Guide export is local at 24 fps and uses MP4/H.264 or WebM/VP8, depending on the encoder available. Phone rehearsals and guides are planning references. The clapper records local timing for review.
 
 ### Use the Phone HUD round trip
 

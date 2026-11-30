@@ -74,11 +74,12 @@ acceptance must be checked in that Unity installation. Exporting a kit does not
 establish an interactive Unity MCP connection, a Timeline edit, or a final film.
 Keep the original project and referenced packages/assets with the returned scene.
 
-## iPhone orientation and clapper
+## iPhone spatial takes, rotation and clapper
 
 Start with a current desktop **Phone → Export .qimovi** snapshot and review its
 import on iPhone. Choose an imported source shot, then use **Camera → Movement**
-or **Camera → Clapper**. Movement records rotation only; the clapper records the
+or **Camera → Clapper**. Spatial mode captures ARKit position and orientation relative
+to the opening camera. Rotation mode captures an orientation reference. The clapper records the
 scene/shot, take, roll, camera, intended frame rate, sound/slate choices and notes.
 Use **Export movement** or **Share mark** to transfer each saved JSON file.
 
@@ -89,16 +90,20 @@ or stale preview cannot authorize retention. References with no shot revision
 hash carry an explicit warning. This route does not import arbitrary camera
 files or force new phone shots into the production source.
 
+For an exact shot revision, open a retained spatial take in the **3D shot editor**.
+The editor anchors the path to the authored opening camera and keeps the authored
+lens and stand-in tracks. Save an opening PNG and render a guide at 24 fps from the
+same camera and frame format. These are inputs to the chosen generation workflow.
+
 The clapper's clock is the phone's device wall clock, not synchronized timecode.
 Its optional sound cue is not a measured audio/video synchronization guarantee.
-A mark made during a matching rotation recording can refer to the latest sensor
+A mark made during a matching movement recording can refer to the latest sensor
 sample's elapsed time; it does not create a shared external-camera timebase.
 The two JSON files still require separate review and retention.
 
-Retained phone files remain planning references. They do not record footage,
-mark a shot captured, place a Blender/Unity camera, grant rights, authorize
-spending, or approve a take. Position tracking, device-to-camera calibration,
-live DCC control and verified playback remain future integration work.
+Retained phone files and their guide renders are planning references. The iPhone
+path playback runs in QiMovi's own shot editor. Blender and Unity retain their
+separate rehearsal and review workflows.
 
 ## Keep the routes distinct
 

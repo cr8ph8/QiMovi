@@ -2,11 +2,14 @@ import Foundation
 import CoreMotion
 import Combine
 import UIKit
+import ARKit
+import AVFoundation
+import simd
 
-/// Raw phone orientation is a rehearsal input, never a DCC observation or video take.
-struct PhoneRotationSample: Codable, Sendable {
+struct PhoneMotionSample: Codable, Sendable {
     let timeSeconds: Double
     let quaternionXYZW: [Double]
+    var positionMeters: [Double]? = nil
 }
 
 struct RotationClapperMark: Codable, Sendable {
@@ -15,7 +18,7 @@ struct RotationClapperMark: Codable, Sendable {
     let takeNumber: Int
 }
 
-struct PhoneRotationTake: Codable, Identifiable, Sendable {
+struct PhoneMotionTake: Codable, Identifiable, Sendable {
     let schemaVersion: String
     let id: String
     let projectId: String
@@ -37,13 +40,13 @@ struct PhoneRotationTake: Codable, Identifiable, Sendable {
     let stopReason: String
     let classification: String
     let desktopPlaybackReady: Bool
-    let samples: [PhoneRotationSample]
+    let samples: [PhoneMotionSample]
     var shotSourceHash: String? = nil
     var clapperMarks: [RotationClapperMark]? = nil
 }
 
-struct SavedRotationTake: Identifiable {
-    let take: PhoneRotationTake
+struct SavedPhoneMotionTake: Identifiable {
+    let take: PhoneMotionTake
     let url: URL
     var id: String { take.id }
 }
@@ -67,7 +70,17 @@ final class CameraCapture: ObservableObject {
     static let maximumDuration: TimeInterval = 180
     static let maximumSamples = 5_401
     static let sampleRate = 30
+    static let spatialDuration: TimeInterval = 12
+    static let spatialSampleLimit = 361
+    static let spatialSchema = "qimovi-phone-spatial/v1"
 
+    enum Mode: String, CaseIterable, Identifiable {
+        case spatial = "Spatial"
+        case rotation = "Rotation"
+        var id: Self { self }
+    }
+
+    @Published private(set) var mode: Mode = ARWorldTrackingConfiguration.isSupported ? .spatial : .rotation
     @Published private(set) var isMonitoring = false
     @Published private(set) var isRecording = false
     @Published private(set) var hasReading = false
@@ -77,18 +90,22 @@ final class CameraCapture: ObservableObject {
     @Published private(set) var elapsed = 0.0
     @Published private(set) var sampleCount = 0
     @Published private(set) var message: String?
-    @Published private(set) var savedTakes: [SavedRotationTake] = []
+    @Published private(set) var savedTakes: [SavedPhoneMotionTake] = []
     @Published private(set) var hasUnsavedTake = false
 
     private let motion = CMMotionManager()
+    private var session: ARSession?
+    private var permissionTask: Task<Void, Never>?
+    private var inverseSpatialStart: simd_float4x4?
+    private var spatialOrientation: UIInterfaceOrientation = .portrait
     private var pollTask: Task<Void, Never>?
     private var reference: CMAttitude?
     private var originTimestamp: TimeInterval?
     private var lastTimestamp: TimeInterval?
-    private var samples: [PhoneRotationSample] = []
+    private var samples: [PhoneMotionSample] = []
     private var clapperMarks: [RotationClapperMark] = []
     private var context: RecordingContext?
-    private var unsavedTake: PhoneRotationTake?
+    private var unsavedTake: PhoneMotionTake?
     private var monitorBeganAt = Date()
     private let directory: URL
 
@@ -114,8 +131,19 @@ final class CameraCapture: ObservableObject {
 
     var isAvailable: Bool { motion.isDeviceMotionAvailable }
 
+    func selectMode(_ next: Mode) {
+        guard !isRecording, mode != next else { return }
+        pause()
+        mode = next
+        message = nil
+    }
+
     func enableMotion() {
         guard !isMonitoring else { return }
+        if mode == .spatial {
+            enableSpatial()
+            return
+        }
         guard motion.isDeviceMotionAvailable,
               CMMotionManager.availableAttitudeReferenceFrames().contains(.xArbitraryZVertical) else {
             message = "Motion capture needs a supported iPhone. The Simulator cannot record a movement."
@@ -129,17 +157,50 @@ final class CameraCapture: ObservableObject {
         motion.deviceMotionUpdateInterval = 1.0 / Double(Self.sampleRate)
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
         isMonitoring = true
+        startPolling()
+    }
+
+    private func enableSpatial() {
+        guard ARWorldTrackingConfiguration.isSupported else {
+            message = "Spatial capture requires an ARKit-capable iPhone. Rotation capture is also available on supported devices."
+            return
+        }
+        guard permissionTask == nil else { return }
+        permissionTask = Task { [weak self] in
+            let authorized = await AVCaptureDevice.requestAccess(for: .video)
+            guard let self, !Task.isCancelled else { return }
+            self.permissionTask = nil
+            guard authorized else {
+                self.message = "Allow Camera access in Settings to track position."
+                return
+            }
+            let configuration = ARWorldTrackingConfiguration()
+            configuration.worldAlignment = .gravity
+            let session = ARSession()
+            self.session = session
+            self.message = nil
+            self.hasReading = false
+            self.lastTimestamp = nil
+            self.monitorBeganAt = Date()
+            session.run(configuration)
+            self.isMonitoring = true
+            self.startPolling()
+        }
+    }
+
+    private func startPolling() {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isMonitoring else { return }
-                self.readMotion()
+                if self.mode == .spatial { self.readSpatial() }
+                else { self.readMotion() }
                 do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
             }
         }
     }
 
     func recenter() {
-        guard !isRecording, let reading = motion.deviceMotion else { return }
+        guard mode == .rotation, !isRecording, let reading = motion.deviceMotion else { return }
         reference = reading.attitude.copy() as? CMAttitude
         yaw = 0; pitch = 0; roll = 0
         message = "Starting orientation reset. Each recording also starts from zero."
@@ -152,6 +213,28 @@ final class CameraCapture: ObservableObject {
             message = "Select a project and shot before recording a movement."
             return
         }
+        if mode == .spatial {
+            guard sceneID?.isEmpty == false, sourceHash != nil, shotSourceHash != nil else {
+                message = "Import the current desktop shot package before recording a spatial take."
+                return
+            }
+            guard isMonitoring, hasReading, let frame = session?.currentFrame,
+                  case .normal = frame.camera.trackingState,
+                  ProcessInfo.processInfo.systemUptime - frame.timestamp < 0.5 else {
+                message = "Wait for stable spatial tracking before recording."
+                return
+            }
+            let orientation = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }?.interfaceOrientation ?? .portrait
+            spatialOrientation = orientation
+            let view = frame.camera.viewMatrix(for: orientation)
+            inverseSpatialStart = view
+            begin(projectID: projectID, projectTitle: projectTitle, sourceHash: sourceHash,
+                sceneID: sceneID, shotID: shotID, shotTitle: shotTitle, shotSourceHash: shotSourceHash,
+                time: frame.timestamp, orientation: String(describing: orientation),
+                referenceQuaternion: [0, 0, 0, 1], position: [0, 0, 0])
+            return
+        }
         guard isMonitoring, hasReading, let reading = motion.deviceMotion,
               let referenceCopy = reading.attitude.copy() as? CMAttitude,
               ProcessInfo.processInfo.systemUptime - reading.timestamp < 0.5 else {
@@ -159,13 +242,22 @@ final class CameraCapture: ObservableObject {
             return
         }
         reference = referenceCopy
-        originTimestamp = reading.timestamp
-        samples = [PhoneRotationSample(timeSeconds: 0, quaternionXYZW: [0, 0, 0, 1])]
+        begin(projectID: projectID, projectTitle: projectTitle, sourceHash: sourceHash,
+            sceneID: sceneID, shotID: shotID, shotTitle: shotTitle, shotSourceHash: shotSourceHash,
+            time: reading.timestamp, orientation: Self.orientationName, referenceQuaternion: Self.components(referenceCopy.quaternion))
+    }
+
+    private func begin(projectID: String, projectTitle: String?, sourceHash: String?,
+                       sceneID: String?, shotID: String, shotTitle: String?, shotSourceHash: String?,
+                       time: TimeInterval, orientation: String, referenceQuaternion: [Double], position: [Double]? = nil) {
+        originTimestamp = time
+        lastTimestamp = time
+        samples = [PhoneMotionSample(timeSeconds: 0, quaternionXYZW: [0, 0, 0, 1], positionMeters: position)]
         clapperMarks = []
         context = RecordingContext(id: UUID().uuidString.lowercased(), projectId: projectID,
             projectTitle: projectTitle, sourceHash: sourceHash, sceneId: sceneID, shotId: shotID,
-            shotTitle: shotTitle, shotSourceHash: shotSourceHash, recordedAt: Date(), orientation: Self.orientationName,
-            referenceQuaternion: Self.components(referenceCopy.quaternion))
+            shotTitle: shotTitle, shotSourceHash: shotSourceHash, recordedAt: Date(), orientation: orientation,
+            referenceQuaternion: referenceQuaternion)
         elapsed = 0; sampleCount = 1
         message = nil
         isRecording = true
@@ -192,16 +284,17 @@ final class CameraCapture: ObservableObject {
             message = "No movement saved. Record at least two sensor samples."
             return
         }
-        let take = PhoneRotationTake(schemaVersion: "qimovi-phone-rotation/v1", id: context.id,
+        let spatial = mode == .spatial
+        let take = PhoneMotionTake(schemaVersion: spatial ? Self.spatialSchema : "qimovi-phone-rotation/v1", id: context.id,
             projectId: context.projectId, projectTitle: context.projectTitle, sourceHash: context.sourceHash,
             sceneId: context.sceneId, shotId: context.shotId, shotTitle: context.shotTitle,
             recordedAt: context.recordedAt, durationSeconds: samples.last!.timeSeconds,
-            requestedSampleRateHz: Self.sampleRate, measurement: "DEVICE_ORIENTATION_ONLY",
-            referenceFrame: "CORE_MOTION_X_ARBITRARY_Z_VERTICAL",
-            deviceAxes: "RIGHT_HANDED_X_RIGHT_Y_TOP_Z_OUT_OF_DISPLAY_PORTRAIT",
-            relativeAttitudeMethod: "CMAttitude.multiply(byInverseOf: startAttitude)", quaternionOrder: "XYZW",
+            requestedSampleRateHz: Self.sampleRate, measurement: spatial ? "ARKIT_POSITION_AND_ORIENTATION" : "DEVICE_ORIENTATION_ONLY",
+            referenceFrame: spatial ? "START_CAMERA_LOCAL_METERS" : "CORE_MOTION_X_ARBITRARY_Z_VERTICAL",
+            deviceAxes: spatial ? "RIGHT_HANDED_X_RIGHT_Y_UP_NEGATIVE_Z_FORWARD" : "RIGHT_HANDED_X_RIGHT_Y_TOP_Z_OUT_OF_DISPLAY_PORTRAIT",
+            relativeAttitudeMethod: spatial ? "inverse(startCameraToWorld) * cameraToWorld" : "CMAttitude.multiply(byInverseOf: startAttitude)", quaternionOrder: "XYZW",
             screenOrientationAtStart: context.orientation, referenceQuaternionXYZW: context.referenceQuaternion,
-            stopReason: reason, classification: "ROTATION_REHEARSAL_PENDING_REVIEW",
+            stopReason: reason, classification: spatial ? "SPATIAL_REHEARSAL_PENDING_REVIEW" : "ROTATION_REHEARSAL_PENDING_REVIEW",
             desktopPlaybackReady: false, samples: samples, shotSourceHash: context.shotSourceHash, clapperMarks: clapperMarks)
         unsavedTake = take
         hasUnsavedTake = true
@@ -212,8 +305,11 @@ final class CameraCapture: ObservableObject {
 
     func pause() {
         stop(reason: "CAPTURE_VIEW_OR_APP_LEFT_FOREGROUND")
+        permissionTask?.cancel(); permissionTask = nil
         pollTask?.cancel(); pollTask = nil
         motion.stopDeviceMotionUpdates()
+        session?.pause(); session = nil
+        inverseSpatialStart = nil
         isMonitoring = false; hasReading = false
         reference = nil
     }
@@ -226,7 +322,8 @@ final class CameraCapture: ObservableObject {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             let bytes = try encoder.encode(take)
-            let url = directory.appendingPathComponent("rotation-\(take.id).json")
+            let prefix = take.schemaVersion == Self.spatialSchema ? "spatial" : "rotation"
+            let url = directory.appendingPathComponent("\(prefix)-\(take.id).json")
             try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             unsavedTake = nil; hasUnsavedTake = false
             message = "Movement saved on this iPhone."
@@ -274,8 +371,50 @@ final class CameraCapture: ObservableObject {
             stop(reason: "THREE_MINUTE_LIMIT")
             return
         }
-        samples.append(PhoneRotationSample(timeSeconds: time, quaternionXYZW: components))
+        samples.append(PhoneMotionSample(timeSeconds: time, quaternionXYZW: components))
         elapsed = time; sampleCount = samples.count
+    }
+
+    private func readSpatial() {
+        guard let frame = session?.currentFrame,
+              ProcessInfo.processInfo.systemUptime - frame.timestamp < 0.5 else {
+            hasReading = false
+            if isRecording { endSpatial("TRACKING_LOST", message: "Tracking stopped.") }
+            else if Date().timeIntervalSince(monitorBeganAt) > 5 {
+                pause()
+                if !hasUnsavedTake { message = "No camera frames arrived. Enable spatial tracking again." }
+            }
+            return
+        }
+        guard case .normal = frame.camera.trackingState else {
+            hasReading = false
+            if isRecording { endSpatial("TRACKING_LOST", message: "Tracking stopped.") }
+            return
+        }
+        if !hasReading { hasReading = true }
+        guard isRecording, let originTimestamp, let inverseSpatialStart, let previous = samples.last else { return }
+        let time = frame.timestamp - originTimestamp
+        let gap = time - previous.timeSeconds
+        guard gap >= 0.025 else { return }
+        guard gap <= 0.5 else { endSpatial("SENSOR_GAP", message: "A tracking gap ended the take."); return }
+        guard time <= Self.spatialDuration, samples.count < Self.spatialSampleLimit else {
+            stop(reason: "TWELVE_SECOND_LIMIT"); return
+        }
+        let transform = inverseSpatialStart * frame.camera.viewMatrix(for: spatialOrientation).inverse
+        let translation = transform.columns.3
+        let position = [Double(translation.x), Double(translation.y), Double(translation.z)]
+        let q = simd_quatf(transform).vector
+        guard position.allSatisfy({ $0.isFinite && abs($0) <= 25 }),
+              let quaternion = PhoneRotationMath.normalized([Double(q.x), Double(q.y), Double(q.z), Double(q.w)], following: previous.quaternionXYZW)
+        else { endSpatial("POSE_OUT_OF_RANGE", message: "The camera pose exceeded the rehearsal bounds."); return }
+        samples.append(PhoneMotionSample(timeSeconds: time, quaternionXYZW: quaternion, positionMeters: position))
+        elapsed = time; sampleCount = samples.count
+    }
+
+    private func endSpatial(_ reason: String, message status: String) {
+        let enoughSamples = samples.count >= 2
+        stop(reason: reason)
+        if !hasUnsavedTake { message = enoughSamples ? "\(status) Review the saved portion below." : "\(status) Record again after tracking recovers." }
     }
 
     private func reloadTakes() {
@@ -284,15 +423,15 @@ final class CameraCapture: ObservableObject {
             let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
             let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
             savedTakes = urls.compactMap { url in
-                guard url.lastPathComponent.hasPrefix("rotation-"), url.pathExtension == "json",
+                guard (url.lastPathComponent.hasPrefix("rotation-") || url.lastPathComponent.hasPrefix("spatial-")), url.pathExtension == "json",
                       let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
                       values.isRegularFile == true, let size = values.fileSize, size > 0, size < 4 * 1024 * 1024,
                       let data = try? Data(contentsOf: url),
-                      let take = try? decoder.decode(PhoneRotationTake.self, from: data),
-                      take.schemaVersion == "qimovi-phone-rotation/v1", take.samples.count <= Self.maximumSamples,
+                      let take = try? decoder.decode(PhoneMotionTake.self, from: data),
+                      [Self.spatialSchema, "qimovi-phone-rotation/v1"].contains(take.schemaVersion), take.samples.count <= Self.maximumSamples,
                       take.durationSeconds.isFinite, take.durationSeconds >= 0, take.durationSeconds <= Self.maximumDuration
                 else { return nil }
-                return SavedRotationTake(take: take, url: url)
+                return SavedPhoneMotionTake(take: take, url: url)
             }.sorted { $0.take.recordedAt > $1.take.recordedAt }
         } catch { message = "Saved movements could not be read: \(error.localizedDescription)" }
     }

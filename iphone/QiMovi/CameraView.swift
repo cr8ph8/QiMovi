@@ -14,7 +14,7 @@ struct CameraView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     private var linked: Bool { projectID != nil && shotID != nil }
-    private var takes: [SavedRotationTake] {
+    private var takes: [SavedPhoneMotionTake] {
         capture.savedTakes.filter { projectID == nil || $0.take.projectId == projectID }
     }
 
@@ -23,7 +23,7 @@ struct CameraView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(tool == "Clapper" ? "Slate the take" : "Rehearse the movement").font(.title2.bold())
-                    Text(tool == "Clapper" ? "Mark the selected shot, then share its slate log with your desktop project." : "Use your iPhone to record a shot’s rotation. Hold it in the same orientation throughout the take.")
+                    Text(tool == "Clapper" ? "Mark the selected shot, then share its slate log with your desktop project." : "Move the iPhone as you would a camera. Keep its screen orientation steady throughout the take.")
                         .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -31,7 +31,7 @@ struct CameraView: View {
                         .font(.subheadline.weight(.semibold))
                     Text(shotTitle ?? "Choose a shot in Shots, then open Camera.")
                         .font(.headline)
-                    Text(tool == "Clapper" ? "Digital slate · no video recording" : "Rotation rehearsal · no video recording")
+                    Text(tool == "Clapper" ? "Digital slate" : "Camera motion rehearsal")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
@@ -46,7 +46,18 @@ struct CameraView: View {
                     if let project, let shot { ClapperView(project: project, shot: shot) }
                     else { Text("Select a shot above to prepare its clapper.").foregroundStyle(.secondary) }
                 } else {
-                rotationMonitor
+                Picker("Capture mode", selection: Binding(get: { capture.mode }, set: { capture.selectMode($0) })) {
+                    ForEach(CameraCapture.Mode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }.pickerStyle(.segmented).disabled(capture.isRecording)
+                if capture.mode == .spatial {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(capture.isRecording ? "Recording" : capture.hasReading ? "Ready" : capture.isMonitoring ? "Finding position…" : "Spatial tracking off",
+                              systemImage: capture.isRecording ? "record.circle.fill" : "viewfinder")
+                            .font(.headline).foregroundStyle(capture.isRecording ? Color.red : Color.primary)
+                        Text(capture.isRecording ? String(format: "%.1f s · %d samples", capture.elapsed, capture.sampleCount) : "Use a well-lit space with visible detail. Move the phone slightly until tracking is ready.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding().background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 18))
+                } else { rotationMonitor }
 
                 HStack(spacing: 12) {
                     if capture.isRecording {
@@ -57,7 +68,7 @@ struct CameraView: View {
                         .accessibilityIdentifier("camera-stop")
                     } else if !capture.isMonitoring {
                         Button { capture.enableMotion() } label: {
-                            Label("Enable motion", systemImage: "gyroscope").frame(maxWidth: .infinity)
+                            Label(capture.mode == .spatial ? "Enable spatial tracking" : "Enable motion", systemImage: capture.mode == .spatial ? "viewfinder" : "gyroscope").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("camera-enable-motion")
@@ -71,9 +82,11 @@ struct CameraView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!linked || !capture.hasReading || capture.hasUnsavedTake)
                         .accessibilityIdentifier("camera-record")
-                        Button("Recenter", systemImage: "scope") { capture.recenter() }
-                            .labelStyle(.iconOnly).buttonStyle(.bordered)
-                            .disabled(!capture.hasReading)
+                        if capture.mode == .rotation {
+                            Button("Recenter", systemImage: "scope") { capture.recenter() }
+                                .labelStyle(.iconOnly).buttonStyle(.bordered)
+                                .disabled(!capture.hasReading)
+                        }
                     }
                 }
                 if let message = capture.message {
@@ -84,7 +97,7 @@ struct CameraView: View {
                     Button("Retry saving movement") { capture.savePendingTake() }
                         .buttonStyle(.borderedProminent)
                 }
-                Text("Up to 3 minutes per movement. Recording stops when you leave this screen or lock the phone. Check Saved movements before closing the app.")
+                Text(capture.mode == .spatial ? "Up to 12 seconds. QiMovi saves the camera path. Recording stops if tracking is lost or you leave the app." : "Up to 3 minutes. Rotation takes retain orientation for reference on the Mac. Recording stops if you leave the app.")
                     .font(.caption).foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -100,6 +113,8 @@ struct CameraView: View {
                     ForEach(Array(takes.prefix(30))) { saved in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(saved.take.shotTitle ?? saved.take.shotId).font(.subheadline.bold())
+                            Text(saved.take.schemaVersion == CameraCapture.spatialSchema ? "Spatial take" : "Rotation reference")
+                                .font(.caption).foregroundStyle(.secondary)
                             HStack {
                                 Text(saved.take.recordedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                                 Spacer()
@@ -115,7 +130,7 @@ struct CameraView: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Desktop camera handoff", systemImage: "desktopcomputer").font(.subheadline.bold())
-                    Text("On Mac, open 3D & cameras → Phone rehearsals & clapper to review these files. Orientation and slate marks retain their shot links; live control, position tracking and calibrated playback remain separate.")
+                    Text("Share the JSON to your Mac. Open the same shot in 3D & cameras → Phone rehearsals & clapper, retain the file, then open the spatial take in the 3D shot editor.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 }
@@ -123,7 +138,9 @@ struct CameraView: View {
         }
         .navigationTitle("Camera")
         .onDisappear { capture.pause() }
-        .onChange(of: scenePhase) { _, value in if value != .active { capture.pause() } }
+        .onChange(of: scenePhase) { _, value in
+            if value == .background || (value == .inactive && capture.isMonitoring) { capture.pause() }
+        }
         .onChange(of: shotID) { _, _ in capture.pause() }
         .onChange(of: projectID) { _, _ in capture.pause() }
         .onChange(of: sourceHash) { _, _ in capture.pause() }

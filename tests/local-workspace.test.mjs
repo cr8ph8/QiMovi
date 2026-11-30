@@ -82,6 +82,7 @@ test('local owner session protects project data and rejects foreign origins', as
     assert.equal(fs.existsSync(phonePrevizFolder), false);
     for (const [method, route] of [
       ['GET', '/api/phone-previz?sceneId=synthetic-scene&shotId=synthetic-shot'],
+      ['GET', `/api/phone-previz/spatial-take?sceneId=synthetic-scene&shotId=synthetic-shot&receiptId=${'a'.repeat(64)}`],
       ['POST', '/api/phone-previz/preview'],
       ['POST', '/api/phone-previz/retain'],
     ]) {

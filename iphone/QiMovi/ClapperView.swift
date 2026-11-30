@@ -59,7 +59,7 @@ struct ClapperView: View {
             }
             if let cueError { Text(cueError).font(.caption).foregroundStyle(.orange) }
             if capture.isRecording {
-                Label("Rotation recording · mark uses the latest sensor sample", systemImage: "record.circle").font(.caption).foregroundStyle(.red)
+                Label("Movement recording · mark uses the latest sensor sample", systemImage: "record.circle").font(.caption).foregroundStyle(.red)
                 Button("Stop & save movement") { capture.stop() }.buttonStyle(.bordered)
             }
             VStack(alignment: .leading, spacing: 14) {

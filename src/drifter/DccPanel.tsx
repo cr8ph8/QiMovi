@@ -7,6 +7,7 @@ import CameraReturns from './CameraReturns';
 import DccStageReturns from './DccStageReturns';
 import DccRehearsals from './DccRehearsals';
 import PhonePrevizPanel from './PhonePrevizPanel';
+import type { PhonePrevisPlayback } from './phonePrevisPlayback';
 import BlenderReadinessSummary, { type BlenderReadinessStatus } from './BlenderReadinessSummary';
 import { verifyWorkflowContext, type FlowContextProps } from './workflowApi';
 import type { Project, Scene, WorkspaceApi, WorkspaceRecord } from './types';
@@ -94,6 +95,7 @@ export default function DccPanel({ project, scene, open, onClose, flow, api, onS
   const [returnRequest, setReturnRequest] = useState<{scope:string;receiptSha256:string;nonce:number}>();
   const [stageDrafts, setStageDrafts] = useState<Record<string, StageDraft>>({});
   const [visualOpen, setVisualOpen] = useState(false);
+  const [phonePlayback, setPhonePlayback] = useState<{ key: string; value: PhonePrevisPlayback }>();
   const [visualDrafts, setVisualDrafts] = useState<Record<string, PrevisPlan>>({});
   const [selectedShots, setSelectedShots] = useState<Record<string, string>>({});
   const [promptPreview, setPromptPreview] = useState<{ key: string; text: string } | null>(null);
@@ -115,6 +117,8 @@ export default function DccPanel({ project, scene, open, onClose, flow, api, onS
   const requestPending = Boolean(shotRequest && handledShotRequest.current !== requestKey);
   const selectedShot = requestInvalid ? '' : requestPending ? shotRequest!.shotId : selectedShots[scope] ?? scene.shots[0]?.id ?? '';
   const draftKey = JSON.stringify([scope, selectedShot]);
+  const playbackKey = JSON.stringify([draftKey, visible?.exchange.basis.sha256]);
+  const activePhoneTake = phonePlayback?.key === playbackKey ? phonePlayback.value : undefined;
   const draft: StageDraft = stageDrafts[draftKey] ?? { shotId: selectedShot, target: 'BLENDER', lensMm: '50', durationSeconds: '5', motion: 'STATIC', travelMm: '1000', blockingNotes: '' };
   const updateStage = (patch: Partial<StageDraft>) => {
     if (patch.shotId !== undefined && patch.shotId !== selectedShot) {
@@ -285,9 +289,10 @@ export default function DccPanel({ project, scene, open, onClose, flow, api, onS
             onClick={() => setVisualOpen(value => !value)}>{visualOpen ? 'Close 3D shot editor' : 'Open 3D shot editor'}</button>}
         </div>
         {visualOpen && directedShot && <Suspense fallback={<p role="status">Loading the 3D shot editor…</p>}>
-          <VisualPrevisPanel key={draftKey} scope={{ projectId: project.id, sourceHash: project.sourceHash, sceneId: scene.id, shotId: directedShot.id }}
+          <VisualPrevisPanel key={JSON.stringify([draftKey, activePhoneTake?.sha256])} scope={{ projectId: project.id, sourceHash: project.sourceHash, sceneId: scene.id, shotId: directedShot.id }}
             shotLabel={shotLabel} draft={visualDrafts[draftKey]} startingLens={lensValid ? Number(draft.lensMm) : 35}
             disabled={!preparationReady || loading || exporting || requestInvalid || requestPending}
+            phone={activePhoneTake} onClearPhone={() => setPhonePlayback(undefined)}
             onChange={next => setVisualDrafts(previous => ({ ...previous, [draftKey]: next }))}/>
         </Suspense>}
         <fieldset disabled={!preparationReady || loading || exporting || requestInvalid || requestPending} className="dcc-stage-fields"><legend>Prepare a local directing kit</legend>
@@ -331,7 +336,8 @@ export default function DccPanel({ project, scene, open, onClose, flow, api, onS
         <div className="dcc-stage-export"><button className="primary" disabled={!preparationReady || loading || exporting || !stageValid} onClick={() => void exportStageKit()}>{exporting ? 'Checking export…' : draft.target === 'BLENDER' ? 'Export Blender rehearsal kit ↗' : 'Export Unity Director kit ↗'}</button><p>ZIP includes exact source links, editable preparation, instructions and local application files. Exporting does not open an editor.</p></div>
         {draft.target === 'BLENDER' && <DccRehearsals key={scope} projectId={project.id} options={{sceneId:scene.id,expectedSourceHash:project.sourceHash,expectedBasisHash:visible.exchange.basis.sha256,shotId:draft.shotId,target:'BLENDER',lensMm:Number(draft.lensMm),durationSeconds:Number(draft.durationSeconds),motion:draft.motion,travelMm:Number(draft.travelMm),blockingNotes:draft.blockingNotes,...(previz?{previz}:{})}} disabled={!preparationReady||loading||exporting||!stageValid} onRetained={()=>setReturnRefresh(value=>value+1)} onReviewReturn={reviewReturn} onStatusChange={status=>setBlenderStatus({scope,status})}/>}
       </section>
-      <PhonePrevizPanel project={project} scene={scene} selectedShotId={draft.shotId} open={open} disabled={!preparationReady || loading || exporting || requestInvalid || requestPending}/>
+      <PhonePrevizPanel project={project} scene={scene} selectedShotId={draft.shotId} open={open} disabled={!preparationReady || loading || exporting || requestInvalid || requestPending}
+        onOpenTake={value => { setPhonePlayback({ key: playbackKey, value }); setVisualOpen(true); }}/>
       <DccStageReturns key={`stage-return:${scope}`} project={project} scene={scene} open={open} disabled={!preparationReady || loading || exporting || requestInvalid || requestPending} refreshKey={returnRefresh} returnRequest={returnRequest?.scope===scope?returnRequest:undefined} onSaved={onSaved} selectedShotId={draft.shotId} onReviewTake={onReviewTake ? takeId => onReviewTake(scene.id,draft.shotId,takeId) : undefined} onMotionRetained={async takeId => { if (!api) return; const snapshot = await api.bootstrap(); if (snapshot.project.id !== project.id || snapshot.project.sourceHash !== project.sourceHash) return; const take = snapshot.records.find(record => record.id === takeId && record.kind === 'measured-media-take'); if (take) onSaved?.(take); }} onOpenStoryboard={onOpenStoryboard}/>
       {previz && <section className="dcc-phone-workflow"><h4>Optional phone-directed camera take</h4><ol><li>Open a copy of the exported Blender rehearsal and select CAM_PHONE.</li><li>Connect a compatible phone bridge in Blender, calibrate scale and record a separate camera take.</li><li>Export a viewport motion clip and matching starting image for generation preparation.</li></ol><p>Phone pairing and capture are not connected in QiMovi yet. Rehearsal stills do not establish continuous footage.</p><a href="https://virtucamera.com/installation-in-blender/" target="_blank" rel="noreferrer">Example phone bridge setup: VirtuCamera ↗</a></section>}
       <section className="dcc-connection-details"><h3>Applications and connection status</h3><div className="dcc-connections"><section><span className="eyebrow">LOCAL UNITY</span><h3>Virtual production</h3><p>{observation?.unityVersions.length ? `Editors found: ${observation.unityVersions.join(', ')}` : 'Installation has not been checked.'}</p><strong>Editor connection unverified</strong></section><section><span className="eyebrow">LOCAL BLENDER</span><h3>Scene and camera design</h3><p>{observation?.blenderInstallation === 'NOT_FOUND_IN_CHECKED_LOCATIONS' ? 'No local installation found in the checked locations.' : observation?.blenderInstallation === 'FOUND' ? 'Local installation found.' : 'Installation has not been checked.'}</p><strong>Editor connection unverified</strong></section><section><span className="eyebrow">DEVICE CAMERA</span><h3>Reference capture</h3><p>Planned for reference and motion workflows.</p><strong>Camera is not active</strong></section></div>

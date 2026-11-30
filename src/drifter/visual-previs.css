@@ -30,6 +30,7 @@
 .visual-previs figcaption { margin-bottom: 8px; color: #e3e7df; }
 .visual-previs canvas { display: block; width: 100%; border: 1px solid #4b5650; border-radius: 6px; background: #222a30; }
 .visual-previs-camera { aspect-ratio: 16 / 9; }
+.visual-previs canvas.visual-previs-camera.vertical { aspect-ratio: 9 / 16; width: min(100%, 306px); margin-inline: auto; }
 .visual-previs-overhead canvas { aspect-ratio: 1; cursor: crosshair; touch-action: manipulation; }
 .visual-previs-tools, .visual-previs-keyframes, .visual-previs-actions, .visual-previs-transport {
   display: flex;

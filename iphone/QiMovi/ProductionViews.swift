@@ -264,7 +264,7 @@ struct ConnectionsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Blender & Unity", systemImage: "cube.transparent").font(.title3.bold())
                         Text("Capture movement ideas").font(.headline)
-                        Text("Record phone rotation against a selected shot. Share the take with its timing and source links. Live camera control and conversion to a 3D camera path still need the desktop adapter.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Record a camera move for the selected shot and share it with QiMovi on Mac. Spatial takes replay against your blocking in the 3D shot editor.").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Text("QiMovi Alpha · 0.6.0\nFilmmaking and production tracking").font(.caption).foregroundStyle(.secondary)

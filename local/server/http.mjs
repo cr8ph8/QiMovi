@@ -202,9 +202,12 @@ export async function startServer({ directory, port = 4317, dist = 'dist-local',
           }
           resourceJournal.observeRequest(req, res, url.pathname);
           if (url.pathname === '/api/phone-previz' || url.pathname.startsWith('/api/phone-previz/')) {
-            if (url.pathname === '/api/phone-previz' && req.method === 'GET') {
-              check([...url.searchParams.keys()].every(key => ['sceneId', 'shotId'].includes(key)) && [...url.searchParams.keys()].length === 2, 'PHONE_PREVIZ_QUERY_INVALID', 422);
-              return json(res, 200, phonePreviz.list({ sceneId: url.searchParams.get('sceneId'), shotId: url.searchParams.get('shotId') }));
+            const takeRoute = url.pathname === '/api/phone-previz/spatial-take';
+            if ((url.pathname === '/api/phone-previz' || takeRoute) && req.method === 'GET') {
+              const fields = takeRoute ? ['sceneId', 'shotId', 'receiptId'] : ['sceneId', 'shotId'];
+              check(url.searchParams.size === fields.length && fields.every(key => url.searchParams.has(key)), 'PHONE_PREVIZ_QUERY_INVALID', 422);
+              const binding = { sceneId: url.searchParams.get('sceneId'), shotId: url.searchParams.get('shotId') };
+              return json(res, 200, takeRoute ? phonePreviz.spatialTake({ ...binding, receiptId: url.searchParams.get('receiptId') }) : phonePreviz.list(binding));
             }
             check([...url.searchParams].length === 0, 'PHONE_PREVIZ_QUERY_INVALID', 422);
             if (url.pathname === '/api/phone-previz/preview' && req.method === 'POST') return json(res, 200, phonePreviz.preview(await body(req, PHONE_PREVIZ_MAX_BYTES)));

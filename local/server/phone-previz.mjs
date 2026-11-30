@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonical as sourceCanonical, check, sha256 } from './storage.mjs';
-import { canonicalPhonePreviz as canonical, validatePhonePrevizArtifact, PHONE_PREVIZ_MAX_BYTES } from '../contracts/phone-previz.mjs';
+import { canonicalPhonePreviz as canonical, validatePhonePrevizArtifact, PHONE_PREVIZ_MAX_BYTES, PHONE_SPATIAL_SCHEMA } from '../contracts/phone-previz.mjs';
 export { PHONE_PREVIZ_MAX_BYTES };
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value);
@@ -29,9 +29,9 @@ function read(filename, maximum) {
   } finally { fs.closeSync(fd); }
 }
 function summary(value) {
-  return value.schemaVersion === 'qimovi-phone-rotation/v1'
-    ? { kind: 'ROTATION', artifactId: value.id, label: value.shotTitle || value.shotId, recordedAt: value.recordedAt, durationSeconds: value.durationSeconds, sampleCount: value.samples.length, clapperCount: value.clapperMarks?.length ?? 0 }
-    : { kind: 'CLAPPER', artifactId: value.id, label: value.shotTitle || value.shotId, recordedAt: value.markedAt, takeNumber: value.takeNumber, roll: value.roll, camera: value.camera, soundMode: value.soundMode, slatePosition: value.slatePosition, purpose: value.purpose, frameRate: value.frameRate, notes: value.notes, recordingId: value.recordingId ?? null, recordingTimeSeconds: value.recordingTimeSeconds ?? null };
+  if (value.schemaVersion === 'qimovi-clapper/v1') return { kind: 'CLAPPER', artifactId: value.id, label: value.shotTitle || value.shotId, recordedAt: value.markedAt, takeNumber: value.takeNumber, roll: value.roll, camera: value.camera, soundMode: value.soundMode, slatePosition: value.slatePosition, purpose: value.purpose, frameRate: value.frameRate, notes: value.notes, recordingId: value.recordingId ?? null, recordingTimeSeconds: value.recordingTimeSeconds ?? null };
+  const spatial = value.schemaVersion === PHONE_SPATIAL_SCHEMA;
+  return { kind: spatial ? 'SPATIAL' : 'ROTATION', artifactId: value.id, label: value.shotTitle || value.shotId, recordedAt: value.recordedAt, durationSeconds: value.durationSeconds, sampleCount: value.samples.length, clapperCount: value.clapperMarks?.length ?? 0, ...(spatial ? { stopReason: value.stopReason } : {}) };
 }
 export function createPhonePrevizService(store) {
   function folder(create = false) { const integrations = directory(store.directory, 'integrations', create); return integrations ? directory(integrations, 'phone-previz', create) : null; }
@@ -49,11 +49,12 @@ export function createPhonePrevizService(store) {
     const warnings = ['Retaining this file stores a planning reference. It does not create accepted media, synchronize sound or execute a camera in Blender or Unity.'];
     if (artifact.shotSourceHash == null) warnings.push('This older phone export has no shot revision hash. Only its film, screenplay, scene and shot identifiers can be matched.');
     if (artifact.schemaVersion === 'qimovi-phone-rotation/v1') warnings.push('Orientation only: position, lens and calibrated DCC coordinates are not captured.');
+    else if (artifact.schemaVersion === PHONE_SPATIAL_SCHEMA) warnings.push('The 3D shot editor maps this measured movement onto your chosen opening camera. Review the framing before export.');
     else warnings.push('The slate uses the phone wall clock. Its mark is not synchronized production timecode or proof of a recorded take.');
     const body = { schemaVersion: 'qimovi-phone-previz-preview/v1', ...binding, artifactSha256: sha256(canonical(artifact)), status: mismatch ? 'MISMATCH' : 'READY', reason: mismatch ?? 'The file matches this shot and can be retained after review.', summary: summary(artifact), warnings };
     return { ...body, previewSha256: sha256(canonical(body)) };
   }
-  function verify(root, receiptId) {
+  function verify(root, receiptId, includeArtifact = false) {
     check(hash(receiptId), 'PHONE_PREVIZ_RECEIPT_INVALID', 409);
     const target = directory(root, receiptId), saved = read(path.join(target, 'receipt.json'), 32 * 1024).value;
     const { sha256: digest, ...body } = saved;
@@ -62,7 +63,7 @@ export function createPhonePrevizService(store) {
     check(sha256(artifact.bytes) === saved.artifactSha256 && artifact.value.projectId === saved.projectId && artifact.value.sourceHash === saved.sourceHash && artifact.value.sceneId === saved.sceneId && artifact.value.shotId === saved.shotId && (artifact.value.shotSourceHash == null || artifact.value.shotSourceHash === saved.shotSourceHash) && canonical(summary(artifact.value)) === canonical(saved.summary), 'PHONE_PREVIZ_ARTIFACT_CHANGED', 409);
     const binding = { projectId: saved.projectId, sourceHash: saved.sourceHash, sceneId: saved.sceneId, shotId: saved.shotId, shotSourceHash: saved.shotSourceHash };
     check(receiptId === sha256(canonical({ binding, artifactSha256: saved.artifactSha256 })), 'PHONE_PREVIZ_RECEIPT_INVALID', 409);
-    return saved;
+    return includeArtifact ? { receipt: saved, artifact: artifact.value } : saved;
   }
   function entries(root) {
     const names = fs.readdirSync(root);
@@ -73,6 +74,14 @@ export function createPhonePrevizService(store) {
     shape(input, ['sceneId', 'shotId']); const binding = scope(input.sceneId, input.shotId), root = folder();
     const receipts = root ? entries(root).map(key => verify(root, key)).filter(receipt => Object.entries(binding).every(([key, value]) => receipt[key] === value)).sort((a, b) => b.retainedAt.localeCompare(a.retainedAt)) : [];
     return { schemaVersion: 'qimovi-phone-previz-list/v1', ...binding, receipts };
+  }
+  function spatialTake(input) {
+    shape(input, ['sceneId', 'shotId', 'receiptId']);
+    const binding = scope(input.sceneId, input.shotId), root = folder();
+    check(hash(input.receiptId) && root && entries(root).includes(input.receiptId), 'PHONE_PREVIZ_TAKE_UNAVAILABLE', 404);
+    const result = verify(root, input.receiptId, true);
+    check(result.artifact.schemaVersion === PHONE_SPATIAL_SCHEMA && Object.entries(binding).every(([key, value]) => result.receipt[key] === value), 'PHONE_PREVIZ_TAKE_UNAVAILABLE', 404);
+    return result;
   }
   function retain(input) {
     shape(input, ['sceneId', 'shotId', 'artifact', 'previewSha256']); check(hash(input.previewSha256), 'PHONE_PREVIZ_PREVIEW_INVALID', 422);
@@ -102,5 +111,5 @@ export function createPhonePrevizService(store) {
       }
     }
   }
-  return { list, preview, retain };
+  return { list, preview, retain, spatialTake };
 }

@@ -6,17 +6,23 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import DccPanel from '../src/drifter/DccPanel';
 import { hashCanonical } from '../src/drifter/canonical';
 import { downloadLocalBlob } from '../src/drifter/localDownload';
+import { phoneTakeFrameCount, phoneTakePose, authoredCameraPose, type PhonePrevisPlayback } from '../src/drifter/phonePrevisPlayback';
+import { createPrevisPlan } from '../src/drifter/visualPrevis.mjs';
+import { Vector3 } from 'three';
 import type { Project, Scene } from '../src/drifter/types';
 
 vi.mock('../src/drifter/WorkflowContextBar', () => ({ default: () => null }));
 vi.mock('../src/drifter/CameraReturns', () => ({ default: () => null }));
 vi.mock('../src/drifter/DccRehearsals', () => ({ default: () => <section className="dcc-local-rehearsal"/> }));
-vi.mock('../src/drifter/PhonePrevizPanel', () => ({ default: ({ disabled }: { disabled: boolean }) => <button disabled={disabled}>Retain phone observations</button> }));
+vi.mock('../src/drifter/PhonePrevizPanel', () => ({ default: ({ disabled, onOpenTake }: { disabled: boolean; onOpenTake(value: PhonePrevisPlayback): void }) => <>
+  <button disabled={disabled}>Retain phone observations</button>
+  <button disabled={disabled} onClick={() => onOpenTake(spatialPlayback)}>Open in 3D shot editor</button>
+</> }));
 vi.mock('../src/drifter/DccStageReturns', () => ({ default: ({ disabled }: { disabled: boolean }) => <section className="dcc-stage-returns"><input aria-label="Pending frame description" defaultValue=""/><button disabled={disabled}>Add returned frame</button></section> }));
 vi.mock('../src/drifter/FilmcraftGuide', () => ({ FilmcraftDisclosure: () => null }));
 vi.mock('../src/drifter/localDownload', () => ({ downloadLocalBlob: vi.fn() }));
 vi.mock('../src/drifter/visualPrevisStage', () => ({
-  createPrevisStage: () => ({ draw: vi.fn(), dispose: vi.fn() }),
+  createPrevisStage: () => ({ draw: vi.fn(), resize: vi.fn(), dispose: vi.fn() }),
   drawPrevisMap: vi.fn(),
 }));
 vi.mock('../src/drifter/visualPrevisRecording', () => ({
@@ -44,6 +50,10 @@ async function setupFetch(forProject = project) {
   return { snapshot, fetcher };
 }
 const props = { project, scene, open: true, embedded: true, onClose() {} };
+const spatialPlayback: PhonePrevisPlayback = { sha256: 'f'.repeat(64), take: { id: 'spatial-test', durationSeconds: 2, samples: [
+  { timeSeconds: 0, positionMeters: [0, 0, 0], quaternionXYZW: [0, 0, 0, 1] },
+  { timeSeconds: 2, positionMeters: [0, 0, -2], quaternionXYZW: [0, -Math.SQRT1_2, 0, -Math.SQRT1_2] },
+] } };
 async function prepared() { await waitFor(() => expect((screen.getByRole('button', { name: 'Export Blender rehearsal kit ↗' }) as HTMLButtonElement).disabled).toBe(false)); }
 function input(label: string) { return screen.getByLabelText(label) as HTMLInputElement; }
 
@@ -51,6 +61,33 @@ beforeEach(() => { vi.stubGlobal('crypto', webcrypto); vi.clearAllMocks(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('PreViz directing workflow', () => {
+  it('plays a spatial take on its shot and returns to the authored move', async () => {
+    await setupFetch();
+    render(<DccPanel {...props}/>);
+    await prepared();
+    fireEvent.click(screen.getByRole('button', { name: 'Open in 3D shot editor' }));
+    await screen.findByText(/Playing the iPhone take/);
+    expect(input('Playhead').max).toBe('48');
+    fireEvent.change(screen.getByLabelText('Guide frame'), { target: { value: 'vertical' } });
+    expect(screen.getByLabelText('3D camera view').classList.contains('vertical')).toBe(true);
+    fireEvent.change(screen.getByLabelText('Shot to direct'), { target: { value: 'shot-2' } });
+    await screen.findByLabelText('Focal length (mm)');
+    expect(input('Playhead').max).toBe('119');
+    fireEvent.change(screen.getByLabelText('Shot to direct'), { target: { value: 'shot-1' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Return to authored move' }));
+    await screen.findByLabelText('Focal length (mm)');
+  });
+
+  it('maps local dolly travel and shortest-arc rotation into a rotated opening camera', () => {
+    const plan = createPrevisPlan({ projectId: project.id, sourceHash: project.sourceHash, sceneId: scene.id, shotId: 'shot-1' });
+    const opening = authoredCameraPose({ ...plan.keyframes[0], cameraX: -300, cameraY: 100, cameraZ: 0, subjectX: 0, subjectZ: 0, aimHeight: 100 });
+    const { take } = spatialPlayback;
+    const midpoint = phoneTakePose(take, 1, opening);
+    expect(phoneTakeFrameCount(take)).toBe(49);
+    expect(midpoint.position.distanceTo(new Vector3(-2, 1, 0))).toBeLessThan(1e-8);
+    expect(new Vector3(0, 0, -1).applyQuaternion(midpoint.orientation).distanceTo(new Vector3(Math.SQRT1_2, 0, -Math.SQRT1_2))).toBeLessThan(1e-8);
+    expect(phoneTakePose(take, 3, opening).position.distanceTo(new Vector3(-1, 1, 0))).toBeLessThan(1e-8);
+  });
   it('keeps visual plans per shot and reopens only a matching saved draft', async () => {
     vi.stubGlobal('Blob', Blob);
     await setupFetch();

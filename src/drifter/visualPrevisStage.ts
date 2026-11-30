@@ -1,19 +1,19 @@
 import * as THREE from 'three';
 import { STAGE_RADIUS_CM, type PrevisKey, type PrevisPlan } from './visualPrevis.mjs';
 import { STAGE_SENSOR_WIDTH_MM } from './cameraPlanning';
+import { authoredCameraPose } from './phonePrevisPlayback';
 
-const VIDEO_WIDTH = 960;
-const VIDEO_HEIGHT = 540;
+export type GuideFormat = 'wide' | 'vertical';
+export function guideSize(format: GuideFormat) {
+  return format === 'vertical' ? [540, 960] as const : [960, 540] as const;
+}
 
 export function createPrevisStage(canvas: HTMLCanvasElement) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-  renderer.setSize(VIDEO_WIDTH, VIDEO_HEIGHT, false);
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#222a30');
   scene.fog = new THREE.Fog('#222a30', 12, 33);
-  const camera = new THREE.PerspectiveCamera(40, VIDEO_WIDTH / VIDEO_HEIGHT, 0.05, 70);
-  camera.filmGauge = STAGE_SENSOR_WIDTH_MM;
-  const aim = new THREE.Vector3();
+  const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 70);
   const lighting = new THREE.HemisphereLight('#eef2ff', '#91917b', 2.25);
   const keyLight = new THREE.DirectionalLight('#fff5db', 1.5);
   keyLight.position.set(-6, 10, 8);
@@ -42,13 +42,18 @@ export function createPrevisStage(canvas: HTMLCanvasElement) {
   }
 
   return {
-    draw(sample: PrevisKey) {
-      camera.position.set(sample.cameraX / 100, sample.cameraY / 100, sample.cameraZ / 100);
+    resize(format: GuideFormat) {
+      const [width, height] = guideSize(format);
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+    },
+    draw(sample: PrevisKey, pose = authoredCameraPose(sample)) {
+      camera.position.copy(pose.position);
+      camera.quaternion.copy(pose.orientation);
       marker.position.set(sample.subjectX / 100, 0, sample.subjectZ / 100);
-      aim.set(marker.position.x, sample.aimHeight / 100, marker.position.z);
-      if (aim.distanceToSquared(camera.position) < 0.0001) aim.z -= 1;
-      camera.lookAt(aim);
-      camera.setFocalLength(sample.lensMm);
+      // A vertical delivery frame is a center crop of the same lens gate.
+      camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(STAGE_SENSOR_WIDTH_MM / (2 * sample.lensMm * (16 / 9))));
+      camera.updateProjectionMatrix();
       renderer.render(scene, camera);
     },
     dispose() {
@@ -65,7 +70,7 @@ export function createPrevisStage(canvas: HTMLCanvasElement) {
   };
 }
 
-export function drawPrevisMap(canvas: HTMLCanvasElement, plan: PrevisPlan, sample: PrevisKey) {
+export function drawPrevisMap(canvas: HTMLCanvasElement, plan: PrevisPlan, sample: PrevisKey, phonePath?: THREE.Vector3[], pose?: ReturnType<typeof authoredCameraPose>) {
   const context = canvas.getContext('2d');
   if (!context) return;
   const size = canvas.width;
@@ -90,15 +95,17 @@ export function drawPrevisMap(canvas: HTMLCanvasElement, plan: PrevisPlan, sampl
     context.strokeStyle = color;
     context.lineWidth = 2;
     context.beginPath();
-    for (const [index, key] of plan.keyframes.entries()) {
-      const point = [origin + key[x] * scale, origin + key[z] * scale] as const;
+    const points = x === 'cameraX' && phonePath ? phonePath.map(point => [point.x * 100, point.z * 100]) : plan.keyframes.map(key => [key[x], key[z]]);
+    for (const [index, [horizontal, depth]] of points.entries()) {
+      const point = [origin + horizontal * scale, origin + depth * scale] as const;
       if (index) context.lineTo(...point);
       else context.moveTo(...point);
     }
     context.stroke();
     context.fillStyle = color;
     context.beginPath();
-    context.arc(origin + sample[x] * scale, origin + sample[z] * scale, 4.5, 0, 2 * Math.PI);
+    const current = x === 'cameraX' && pose ? [pose.position.x * 100, pose.position.z * 100] : [sample[x], sample[z]];
+    context.arc(origin + current[0] * scale, origin + current[1] * scale, 4.5, 0, 2 * Math.PI);
     context.fill();
   }
 }

@@ -1,3 +1,5 @@
+import { omcDraftRequest, savedDraftOmc } from '../contracts/movielabs-omc.mjs';
+import { exportProductionOmc } from './movielabs-omc.mjs';
 import { openResourceJournal } from '../accounting/resource-journal.mjs';
 import { resourceSnapshot, publicResourceContext } from './resource-accounting.mjs';
 import { createBrandFinancingService } from './brand-financing.mjs';
@@ -324,6 +326,21 @@ export async function startServer({ directory, port = 4317, dist = 'dist-local',
               if(req.method==='POST'&&url.pathname==='/api/higgsfield/mcp/read')return json(res,200,await higgsfieldMcp.read(await body(req,32768)));
             }catch(error){throw new PilotError(error.code?.startsWith('HIGGSFIELD_MCP_')?error.code:'HIGGSFIELD_MCP_UNAVAILABLE',[401,409,422,502].includes(error.status)?error.status:502);}
             throw new PilotError('ROUTE_NOT_FOUND',404);
+          }
+          if (url.pathname === '/api/omc/screenplay' && req.method === 'GET') {
+            const ref = omcDraftRequest(url.searchParams);
+            check(ref, 'OMC_DRAFT_REQUEST_INVALID', 422);
+            const draft = store.history(ref.id).at(-1);
+            check(draft?.kind === 'screenplay-draft', 'OMC_DRAFT_NOT_FOUND', 404);
+            check(draft.version === ref.version && draft.sha256 === ref.sha256, 'OMC_DRAFT_CHANGED', 409);
+            return json(res, 200, savedDraftOmc(draft, 'qimovi').entities);
+          }
+          if (url.pathname === '/api/omc/production' && req.method === 'GET') {
+            const projectId = url.searchParams.get('projectId'), sourceHash = url.searchParams.get('sourceHash');
+            check([...url.searchParams].length === 2 && projectId && /^[a-f0-9]{64}$/.test(sourceHash ?? ''), 'OMC_PRODUCTION_REQUEST_INVALID', 422);
+            const project = store.resolvedProject();
+            check(project?.id === projectId && project.sourceHash === sourceHash, 'OMC_PRODUCTION_SOURCE_CHANGED', 409);
+            return json(res, 200, exportProductionOmc(store, project));
           }
           if (url.pathname === '/api/bootstrap' && req.method === 'GET') {
             const project = store.resolvedProject();

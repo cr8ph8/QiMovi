@@ -833,25 +833,27 @@ export class WorkspaceStore {
     }
     if (!['scene-plan','generation-brief'].includes(record.kind)) return this.validateRecord(record.kind, record.data, this.recordProject(record.kind, record.data, this.resolvedProject()));
     const project = this.project();
-    const bases = this.db.prepare('SELECT cell_id,cell_sha256 FROM record_cell_bases WHERE record_id=? AND record_version=?').all(record.id, record.version);
-    if (bases.length) {
-      const possible = [...(project.cells ?? [])];
-      for (const row of this.db.prepare("SELECT * FROM records WHERE kind='storyboard-cell'").all()) {
-        const data = JSON.parse(row.data); const { cellId, sourceHash, ...value } = data;
-        check(sha256(canonical(data)) === row.sha256, 'STORYBOARD_HISTORY_HASH_MISMATCH');
-        possible.push({ id: cellId, ...value, review: 'PENDING', scope: 'INTERNAL_PREVISUALIZATION_ONLY', candidateRecordId: row.id, candidateVersion: row.version, candidateSha256: row.sha256 });
-      }
-      const captured = bases.map(basis => {
-        const cell = possible.find(c => c.id === basis.cell_id && sha256(canonical(c)) === basis.cell_sha256);
-        check(cell, 'SAVED_CELL_BASIS_BODY_MISSING'); return cell;
-      });
-      project.cells = [...(project.cells ?? []).filter(c => c.sceneId !== record.data.sceneId), ...captured];
-    }
+    const captured = this.capturedStoryboardCells(record, project);
+    if (captured) project.cells = [...(project.cells ?? []).filter(c => c.sceneId !== record.data.sceneId), ...captured];
     const shots = (project.scenes ?? []).flatMap(scene => scene.shots.map(shot => shot.id));
     const sceneCells = (project.cells ?? []).filter(c => c.sceneId === record.data.sceneId).sort((a,b) => shots.indexOf(a.shotId)-shots.indexOf(b.shotId) || ['START','MOMENT','END'].indexOf(a.role)-['START','MOMENT','END'].indexOf(b.role) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     project.cellBasisHashes = { [record.data.sceneId]: sha256(canonical(sceneCells)) };
     project.cellRevisionSceneIds = Object.hasOwn(record.data, 'cellBasisHash') ? [record.data.sceneId] : [];
     return this.validateRecord(record.kind, record.data, project);
+  }
+  capturedStoryboardCells(record, project = this.project()) {
+    const bases = this.db.prepare('SELECT cell_id,cell_sha256 FROM record_cell_bases WHERE record_id=? AND record_version=?').all(record.id, record.version);
+    if (!bases.length) return null;
+    const possible = [...(project.cells ?? [])];
+    for (const row of this.db.prepare("SELECT * FROM records WHERE kind='storyboard-cell'").all()) {
+      const data = JSON.parse(row.data); const { cellId, sourceHash, ...value } = data;
+      check(sha256(canonical(data)) === row.sha256, 'STORYBOARD_HISTORY_HASH_MISMATCH');
+      possible.push({ id: cellId, ...value, review: 'PENDING', scope: 'INTERNAL_PREVISUALIZATION_ONLY', candidateRecordId: row.id, candidateVersion: row.version, candidateSha256: row.sha256 });
+    }
+    return bases.map(basis => {
+      const cell = possible.find(c => c.id === basis.cell_id && sha256(canonical(c)) === basis.cell_sha256);
+      check(cell, 'SAVED_CELL_BASIS_BODY_MISSING'); return cell;
+    });
   }
   importSeed(seedFile) {
     const raw = fs.readFileSync(seedFile);

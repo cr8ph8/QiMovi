@@ -1,3 +1,4 @@
+import { OmcExportButton } from './OmcExportButton';
 import { useEffect, useRef, useState } from 'react';
 import { canonicalJson } from './canonical';
 import { downloadLocalBlob } from './localDownload';
@@ -94,6 +95,7 @@ export default function WritingProductionPanel({ project, records, open, disable
     <div className="writing-production-toolbar">
       <label>Saved screenplay<select aria-label="Screenplay for scene planning" value={draftId} disabled={blocked || dirty} onChange={event => { setDraftId(event.target.value); setPreview(null); }}><option value="">Choose a revision</option>{drafts.map(row => <option key={row.id} value={row.id}>{(row.data as CreativeScreenplayDraft).title} · v{row.version}</option>)}</select></label>
       <button disabled={blocked || dirty || !draftId} onClick={() => { const draft = drafts.find(row => row.id === draftId); if (draft) void review(writingDraftRef(draft)); }}>Review scene handoff</button>
+      <OmcExportButton draft={drafts.find(row => row.id === draftId)} />
       <label>Saved scene plans<select aria-label="Saved scene plans" value={record?.id ?? ''} disabled={blocked || dirty} onChange={event => { const plan = plans.find(row => row.id === event.target.value); if (plan) load(plan); }}><option value="">Choose a plan</option>{plans.map(row => <option key={row.id} value={row.id}>{row.data.source.title} · screenplay v{row.data.source.draftRef.version} · plan v{row.version}</option>)}</select></label>
     </div>
     {!drafts.length && <p>Save a screenplay in Write to begin. Scene headings such as “INT. ROOM – DAY” identify the scene boundaries.</p>}
